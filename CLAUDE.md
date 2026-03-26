@@ -14,6 +14,29 @@ pip install -r requirements.txt
 python ./src/train.py experiment=parity_rnn trainer=cpu 'tags=["parity"]'
 ```
 
+**Run causal LM demo (wikitext-103, CPU smoke-test):**
+```bash
+python ./src/train.py experiment=lm_demo trainer=cpu 'tags=["lm_demo"]'
+```
+
+**Run causal LM on single GPU with bf16:**
+```bash
+python ./src/train.py experiment=lm_demo trainer=gpu_bf16 'tags=["lm_demo"]'
+```
+
+**Run causal LM on multiple GPUs with FSDP:**
+```bash
+python ./src/train.py experiment=lm_demo trainer=fsdp 'tags=["lm_demo"]'
+```
+
+**Scale to a larger dataset (e.g. OpenWebText):**
+```bash
+python ./src/train.py experiment=lm_demo trainer=gpu_bf16 \
+  data.dataset_name=Skylion007/openwebtext data.dataset_config_name=null \
+  data.val_split=train data.test_split=train \
+  trainer.max_steps=100000 'tags=["lm_owt"]'
+```
+
 **Run with specific overrides:**
 ```bash
 # Override config values inline
@@ -156,6 +179,31 @@ Consequence: when overriding the dataset in an experiment, you must include the 
 ### PyTorch 2.6+ checkpoint loading
 
 PyTorch 2.6 changed `torch.load` to default `weights_only=True`, which fails for checkpoints that contain `OmegaConf` objects (saved hparams). `train.py` installs a `SafeCheckpointIO` on the trainer strategy after instantiation to restore `weights_only=False` for our own checkpoints. This is transparent and requires no config changes.
+
+### Causal LM pre-training (`src/models/causal_lm.py`)
+
+`LitCausalLM` extends `LitModuleBase` for next-token prediction with any HuggingFace causal LM:
+- Architecture is fully configured via Hydra: set `model_params.config._target_` to any HF config class (e.g. `transformers.LlamaConfig`) and provide its kwargs — no Python changes needed to switch architectures
+- Set `model_params.from_pretrained` to a HF model ID or local path to load pretrained weights instead
+- Logs `learn/loss`, `learn/ppl`, `learn/tokens_per_sec` during training; `val/loss`, `val/ppl` during validation
+- `tokens_per_sec` measures wall time per batch (forward + backward + optimizer step) and is a per-process metric (not averaged across ranks)
+
+### Streaming data (`src/data/streaming_datamodule.py`, `src/data/dataset/streaming_text.py`)
+
+`StreamingDatamodule` replaces `BaseDatamodule` for large-scale pre-training where the dataset doesn't fit in memory:
+- Uses HuggingFace `datasets` streaming mode — data is tokenized and packed on-the-fly
+- `StreamingTextDataset` packs tokens into non-overlapping chunks of `seq_len` tokens; each document ends with the tokenizer's `eos_token`
+- Configure via `configs/data/streaming.yaml`; override the dataset in an experiment with `- override /data: streaming`
+- For streaming datasets, use step-based training (`trainer.max_steps`) rather than epoch-based, and set `val_check_interval` instead of `check_val_every_n_epoch`
+
+### Trainer configs for large-scale training
+
+| Config | Use case |
+|---|---|
+| `trainer=gpu_bf16` | Single GPU, bf16 mixed precision |
+| `trainer=fsdp` | Multi-GPU, FSDP sharding, bf16 mixed precision |
+
+For FSDP, set `devices: auto` (uses all available GPUs) or a specific count. The `fsdp` strategy is Lightning's built-in FSDP wrapper.
 
 ## Known Issues / Placeholders
 

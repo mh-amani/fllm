@@ -1,5 +1,4 @@
 import torch
-from datasets.distributed import split_dataset_by_node
 from lightning import LightningDataModule
 from torch.utils.data import DataLoader
 
@@ -53,20 +52,22 @@ class StreamingDatamodule(LightningDataModule):
         self.val_dataset = self._make_dataset(self.hparams.val_split, shuffle=False, rank=rank, world_size=world_size)
         self.test_dataset = self._make_dataset(self.hparams.test_split, shuffle=False, rank=rank, world_size=world_size)
 
-    def _make_loader(self, dataset: StreamingTextDataset) -> DataLoader:
+    def _make_loader(self, dataset: StreamingTextDataset, num_workers: int) -> DataLoader:
         return DataLoader(
             dataset,
             batch_size=self.hparams.batch_size,
-            num_workers=self.hparams.num_workers,
+            num_workers=num_workers,
             pin_memory=torch.cuda.is_available(),
             drop_last=True,
         )
 
     def train_dataloader(self):
-        return self._make_loader(self.train_dataset)
+        return self._make_loader(self.train_dataset, num_workers=self.hparams.num_workers)
 
     def val_dataloader(self):
-        return self._make_loader(self.val_dataset)
+        # Val/test splits often have only 1 shard. Using >1 worker causes HF to
+        # SIGKILL the excess workers, which PyTorch surfaces as a segfault crash.
+        return self._make_loader(self.val_dataset, num_workers=0)
 
     def test_dataloader(self):
-        return self._make_loader(self.test_dataset)
+        return self._make_loader(self.test_dataset, num_workers=0)
